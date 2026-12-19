@@ -24,6 +24,9 @@ MAX_REEL_DURATION = int(os.getenv("MAX_REEL_DURATION", 60))  # seconds
 MIN_REEL_DURATION = int(os.getenv("MIN_REEL_DURATION", 15))  # seconds
 TARGET_ASPECT_RATIO = (9, 16)  # Vertical format for reels
 TARGET_RESOLUTION = (1080, 1920)  # Full HD vertical
+# How other shapes become vertical: "blur" shows the whole frame over a blurred
+# background, "crop" fills the screen and cuts off the sides
+REEL_FIT = os.getenv("REEL_FIT", "blur").lower()
 
 # Transcription settings
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "base")  # tiny, base, small, medium, large

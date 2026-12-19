@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 import logging
 
+import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from moviepy.editor import VideoFileClip, TextClip, CompositeVideoClip, ImageClip
@@ -65,6 +66,43 @@ def render_caption(text: str, max_width: int) -> np.ndarray:
     return np.array(image)
 
 
+def _scale(frame: np.ndarray, size: Tuple[int, int]) -> np.ndarray:
+    shrinking = size[0] < frame.shape[1]
+    return cv2.resize(
+        frame, size, interpolation=cv2.INTER_AREA if shrinking else cv2.INTER_CUBIC
+    )
+
+
+def fill_frame(frame: np.ndarray, size: Tuple[int, int]) -> np.ndarray:
+    """Center-crop a frame so it fills the (width, height) given."""
+    width, height = size
+    h, w = frame.shape[:2]
+    crop_w = min(w, round(h * width / height))
+    crop_h = min(h, round(w * height / width))
+    x, y = (w - crop_w) // 2, (h - crop_h) // 2
+    return _scale(frame[y:y + crop_h, x:x + crop_w], size)
+
+
+def fit_frame_on_blur(frame: np.ndarray, size: Tuple[int, int]) -> np.ndarray:
+    """Show the whole frame, with a blurred, darkened copy filling the rest."""
+    width, height = size
+    h, w = frame.shape[:2]
+    scale = min(width / w, height / h)
+    fit_w, fit_h = min(width, round(w * scale)), min(height, round(h * scale))
+    if (fit_w, fit_h) == (width, height):
+        return _scale(frame, size)
+
+    # Blurring a small copy looks the same and is far faster
+    small = fill_frame(frame, (width // 8, height // 8))
+    small = cv2.GaussianBlur(small, (0, 0), sigmaX=6)
+    canvas = cv2.resize(small, size, interpolation=cv2.INTER_LINEAR)
+    canvas = cv2.convertScaleAbs(canvas, alpha=0.6)
+
+    x, y = (width - fit_w) // 2, (height - fit_h) // 2
+    canvas[y:y + fit_h, x:x + fit_w] = _scale(frame, (fit_w, fit_h))
+    return canvas
+
+
 class VideoEditor:
     """Handles video editing operations for reel generation"""
     
@@ -115,7 +153,7 @@ class VideoEditor:
     
     def resize_to_reel(self, video_path: str, output_path: str = None) -> str:
         """
-        Resize video to reel format (9:16 aspect ratio)
+        Resize video to reel format (9:16 aspect ratio), as set by config.REEL_FIT
         
         Args:
             video_path: Path to input video
@@ -133,30 +171,9 @@ class VideoEditor:
         
         try:
             video = VideoFileClip(video_path)
-            original_width, original_height = video.size
-            
-            # Calculate aspect ratios
-            target_aspect = target_width / target_height
-            original_aspect = original_width / original_height
-            
-            # Crop and resize
-            if original_aspect > target_aspect:
-                # Video is wider - crop width
-                new_width = int(original_height * target_aspect)
-                x_center = original_width / 2
-                x1 = int(x_center - new_width / 2)
-                x2 = int(x_center + new_width / 2)
-                cropped = video.crop(x1=x1, y1=0, x2=x2, y2=original_height)
-            else:
-                # Video is taller - crop height
-                new_height = int(original_width / target_aspect)
-                y_center = original_height / 2
-                y1 = int(y_center - new_height / 2)
-                y2 = int(y_center + new_height / 2)
-                cropped = video.crop(x1=0, y1=y1, x2=original_width, y2=y2)
-            
-            # Resize to target resolution
-            resized = cropped.resize((target_width, target_height))
+            size = (target_width, target_height)
+            frame_fit = fill_frame if config.REEL_FIT == "crop" else fit_frame_on_blur
+            resized = video.fl_image(lambda frame: frame_fit(frame, size))
             
             resized.write_videofile(
                 output_path,
@@ -169,7 +186,6 @@ class VideoEditor:
             )
             
             resized.close()
-            cropped.close()
             video.close()
             
             logger.info(f"Resized video saved to: {output_path}")
