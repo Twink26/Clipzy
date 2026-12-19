@@ -5,6 +5,9 @@ Handles video trimming, resizing, and caption overlay for reel generation
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 import logging
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 from moviepy.editor import VideoFileClip, TextClip, CompositeVideoClip, ImageClip
 from moviepy.video.fx import resize
 
@@ -12,6 +15,54 @@ import config
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# Tried in order when CAPTION_FONT is unset or missing
+BOLD_FONTS = [
+    "arialbd.ttf",  # Windows
+    "Arial Bold.ttf",  # macOS
+    "DejaVuSans-Bold.ttf",  # Linux
+    "LiberationSans-Bold.ttf",
+]
+
+
+def load_caption_font(size: int) -> ImageFont.ImageFont:
+    for name in [config.CAPTION_FONT, *BOLD_FONTS]:
+        if not name:
+            continue
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            if name == config.CAPTION_FONT:
+                logger.warning(f"CAPTION_FONT could not be loaded: {name}")
+    return ImageFont.load_default(size)
+
+
+def render_caption(text: str, max_width: int) -> np.ndarray:
+    """Draw wrapped, centered, outlined text on a transparent RGBA image."""
+    font = load_caption_font(config.CAPTION_FONT_SIZE)
+    stroke = max(2, config.CAPTION_FONT_SIZE // 12)
+    measure = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+
+    lines = []
+    for word in text.split():
+        joined = f"{lines[-1]} {word}" if lines else word
+        if lines and measure.textlength(joined, font=font) + 2 * stroke <= max_width:
+            lines[-1] = joined
+        else:
+            lines.append(word)
+    wrapped = "\n".join(lines)
+
+    style = dict(font=font, stroke_width=stroke, align="center", spacing=stroke * 2)
+    left, top, right, bottom = measure.multiline_textbbox((0, 0), wrapped, **style)
+    image = Image.new("RGBA", (int(right - left) + 2, int(bottom - top) + 2), (0, 0, 0, 0))
+    ImageDraw.Draw(image).multiline_text(
+        (1 - left, 1 - top),
+        wrapped,
+        fill=config.CAPTION_COLOR,
+        stroke_fill=config.CAPTION_BACKGROUND,
+        **style,
+    )
+    return np.array(image)
 
 
 class VideoEditor:
@@ -129,7 +180,7 @@ class VideoEditor:
             raise
     
     def create_caption_clip(self, text: str, duration: float, 
-                           start_time: float = 0, position: str = None) -> TextClip:
+                           start_time: float = 0, position: str = None) -> ImageClip:
         """
         Create a text caption clip
         
@@ -140,33 +191,28 @@ class VideoEditor:
             position: Position ('top', 'center', 'bottom'). If None, uses config
             
         Returns:
-            TextClip object
+            ImageClip with the rendered caption
         """
         position = position or config.CAPTION_POSITION
         
+        # Drawn with Pillow because MoviePy's TextClip needs ImageMagick
+        image = render_caption(text, max_width=config.TARGET_RESOLUTION[0] - 100)
+
         # Determine vertical position
         target_height = config.TARGET_RESOLUTION[1]
         if position == 'top':
             y_pos = 100
         elif position == 'center':
-            y_pos = target_height / 2
+            y_pos = (target_height - image.shape[0]) // 2
         else:  # bottom
-            y_pos = target_height - 150
-        
-        # Create text clip
-        txt_clip = TextClip(
-            text,
-            fontsize=config.CAPTION_FONT_SIZE,
-            color=config.CAPTION_COLOR,
-            font='Arial-Bold',
-            stroke_color=config.CAPTION_BACKGROUND,
-            stroke_width=2,
-            method='caption',
-            size=(config.TARGET_RESOLUTION[0] - 100, None),
-            align='center'
-        ).set_duration(duration).set_start(start_time).set_position(('center', y_pos))
-        
-        return txt_clip
+            y_pos = target_height - 150 - image.shape[0]
+
+        return (
+            ImageClip(image)
+            .set_duration(duration)
+            .set_start(start_time)
+            .set_position(('center', y_pos))
+        )
     
     def add_captions(self, video_path: str, captions: List[Dict], 
                     output_path: str = None) -> str:
@@ -373,7 +419,7 @@ class VideoEditor:
                     Path(temp_branded).unlink(missing_ok=True)
             else:
                 # No captions, just rename resized file
-                Path(working_path).rename(output_path)
+                Path(working_path).replace(output_path)
                 Path(temp_trimmed).unlink(missing_ok=True)
                 if temp_branded:
                     Path(temp_branded).unlink(missing_ok=True)

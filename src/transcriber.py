@@ -1,14 +1,35 @@
 """
 Speech-to-text transcription module using Whisper
 """
-import whisper
 import json
+import os
+import shutil
+import subprocess
+
+import numpy as np
+import whisper
 from typing import List, Dict, Optional
 import logging
 from pathlib import Path
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+
+def find_ffmpeg() -> str:
+    """Locate FFmpeg: FFMPEG_PATH, then PATH, then the copy bundled with MoviePy."""
+    configured = os.getenv("FFMPEG_PATH")
+    if configured:
+        if os.path.isfile(configured):
+            return configured
+        logger.warning(f"FFMPEG_PATH does not exist, ignoring it: {configured}")
+
+    on_path = shutil.which("ffmpeg")
+    if on_path:
+        return on_path
+
+    import imageio_ffmpeg
+    return imageio_ffmpeg.get_ffmpeg_exe()
 
 
 class Transcriber:
@@ -21,35 +42,30 @@ class Transcriber:
         Args:
             model_name: Whisper model size (tiny, base, small, medium, large)
         """
-        # ---------------------------------------
-        # FIX: Inject FFmpeg paths (important!)
-        # ---------------------------------------
-        import os
+        self.ffmpeg_path = find_ffmpeg()
+        logger.info(f"Using FFmpeg: {self.ffmpeg_path}")
 
-        ffmpeg_path = os.getenv("FFMPEG_PATH")
-        ffprobe_path = os.getenv("FFPROBE_PATH")
-
-        if ffmpeg_path and os.path.exists(ffmpeg_path):
-            ffmpeg_dir = os.path.dirname(ffmpeg_path)
-            os.environ["PATH"] = ffmpeg_dir + os.pathsep + os.environ.get("PATH", "")
-            logger.info(f"FFmpeg found and added to PATH: {ffmpeg_path}")
-        else:
-            logger.warning("FFMPEG_PATH not set or invalid — Whisper may fail.")
-
-        if ffprobe_path and os.path.exists(ffprobe_path):
-            ffprobe_dir = os.path.dirname(ffprobe_path)
-            os.environ["PATH"] = ffprobe_dir + os.pathsep + os.environ.get("PATH", "")
-            logger.info(f"FFprobe found and added to PATH: {ffprobe_path}")
-        else:
-            logger.warning("FFPROBE_PATH not set or invalid — Whisper may fail.")
-
-        # ---------------------------------------
-        # Load Whisper Model (after FFmpeg patch)
-        # ---------------------------------------
         logger.info(f"Loading Whisper model: {model_name}")
         self.model = whisper.load_model(model_name)
         logger.info("Model loaded successfully")
     
+    def load_audio(self, audio_path: str) -> np.ndarray:
+        """Decode a media file to the 16 kHz mono float32 samples Whisper expects."""
+        # whisper.load_audio only finds an executable named "ffmpeg" on PATH,
+        # which the bundled binary is not.
+        result = subprocess.run(
+            [
+                self.ffmpeg_path, "-nostdin", "-i", str(audio_path),
+                "-f", "s16le", "-ac", "1", "-acodec", "pcm_s16le",
+                "-ar", str(whisper.audio.SAMPLE_RATE), "-",
+            ],
+            capture_output=True,
+        )
+        if result.returncode != 0:
+            error = result.stderr.decode("utf-8", "replace")[-500:]
+            raise RuntimeError(f"FFmpeg could not read audio from {audio_path}: {error}")
+        return np.frombuffer(result.stdout, np.int16).astype(np.float32) / 32768.0
+
     def transcribe(self, audio_path: str, language: str = "en") -> Dict:
         """
         Transcribe audio file to text
@@ -63,8 +79,9 @@ class Transcriber:
         """
         try:
             logger.info(f"Transcribing: {audio_path}")
+            audio = self.load_audio(audio_path)
             result = self.model.transcribe(
-                audio_path,
+                audio,
                 language=language,
                 word_timestamps=True
             )
@@ -84,7 +101,8 @@ class Transcriber:
                 'text': result['text'],
                 'language': result['language'],
                 'segments': segments,
-                'duration': result.get('duration', 0)
+                # Whisper's result has no duration, so measure the audio itself
+                'duration': len(audio) / whisper.audio.SAMPLE_RATE
             }
             
             logger.info(f"Transcription complete. Found {len(segments)} segments")

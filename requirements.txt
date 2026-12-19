@@ -5,7 +5,8 @@ python-dotenv>=1.0.0
 yt-dlp>=2023.10.7
 
 # Video Processing
-moviepy>=1.0.3
+moviepy>=1.0.3,<2.0  # code uses moviepy.editor, removed in 2.0
+imageio-ffmpeg>=0.4.9  # bundled FFmpeg, used when none is installed
 opencv-python>=4.8.1.78
 Pillow>=10.1.0
 

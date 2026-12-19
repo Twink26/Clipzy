@@ -12,6 +12,7 @@ from src.transcriber import Transcriber
 from src.nlp_analyzer import NLPAnalyzer
 from src.video_editor import VideoEditor
 from src.dataset_processor import DatasetProcessor
+from src.segmenter import build_captions, build_candidates, select_top_segments
 
 import config
 
@@ -80,26 +81,13 @@ class ReelGenerator:
 
         segments = []
 
-        # FIX 1: Smaller window → more candidate chunks
-        window_size = 15  # originally 30
-        overlap = 5
+        candidates = build_candidates(transcription, min_duration, max_duration)
+        logger.info(f"Scoring {len(candidates)} candidate segments...")
 
-        video_duration = transcription.get("duration", 0)
-        current_time = 0
-
-        while current_time < video_duration:
-            end_time = min(current_time + window_size, video_duration)
-            duration = end_time - current_time
-
-            if duration < min_duration:
-                current_time += window_size - overlap
-                continue
-
-            # Extract text for this window
-            segment_text = self.transcriber.get_text_in_range(transcription, current_time, end_time)
-            if not segment_text.strip():
-                current_time += window_size - overlap
-                continue
+        for candidate in candidates:
+            current_time = candidate["start_time"]
+            duration = candidate["duration"]
+            segment_text = candidate["text"]
 
             # Score using NLP model
             try:
@@ -113,21 +101,7 @@ class ReelGenerator:
                 logger.warning(f"Error scoring segment at {current_time}s: {e}")
                 viral_score = 0.0
 
-            segments.append({
-                "start_time": current_time,
-                "end_time": end_time,
-                "duration": duration,
-                "text": segment_text,
-                "viral_score": viral_score
-            })
-
-            current_time += window_size - overlap
-
-        # Duration filtering
-        segments = [
-            s for s in segments
-            if min_duration <= s["duration"] <= max_duration
-        ]
+            segments.append({**candidate, "viral_score": viral_score})
 
         # FIX 2: Add viral score threshold (most important fix)
         segments = [s for s in segments if s["viral_score"] >= 0.40]
@@ -137,11 +111,8 @@ class ReelGenerator:
         else:
             logger.info(f"{len(segments)} segments passed viral-score threshold.")
 
-        # Sort by score
-        segments.sort(key=lambda x: x["viral_score"], reverse=True)
-
-        # Top N
-        top_segments = segments[:num_segments]
+        # Best N that don't overlap each other
+        top_segments = select_top_segments(segments, num_segments)
 
         logger.info(f"Returning {len(top_segments)} segments.")
         for s in top_segments:
@@ -195,7 +166,9 @@ class ReelGenerator:
                     video_path=video_path,
                     start_time=seg["start_time"],
                     end_time=seg["end_time"],
-                    captions=[] if not add_captions else None  # captions handled inside editor
+                    captions=build_captions(
+                        transcription, seg["start_time"], seg["end_time"]
+                    ) if add_captions else None
                 )
 
                 reels.append({

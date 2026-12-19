@@ -40,6 +40,7 @@ TRAIN_TEST_SPLIT = float(os.getenv("TRAIN_TEST_SPLIT", 0.8))
 
 # Caption settings
 CAPTION_FONT_SIZE = int(os.getenv("CAPTION_FONT_SIZE", 60))
+CAPTION_FONT = os.getenv("CAPTION_FONT", "")  # font file; empty = first bold system font found
 CAPTION_COLOR = os.getenv("CAPTION_COLOR", "white")
 CAPTION_BACKGROUND = os.getenv("CAPTION_BACKGROUND", "black")
 CAPTION_POSITION = os.getenv("CAPTION_POSITION", "bottom")  # top, center, bottom
