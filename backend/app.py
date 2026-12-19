@@ -4,6 +4,7 @@ Expose endpoints to trigger reel generation from a YouTube URL.
 """
 from typing import List, Optional
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -76,15 +77,10 @@ def create_app() -> FastAPI:
         except ValueError:
             raise HTTPException(status_code=403, detail="Access denied")
         
-        headers = {"Accept-Ranges": "bytes"}
-        if download:
-            headers["Content-Disposition"] = f'attachment; filename="{clip_path.name}"'
-        
         return FileResponse(
             path=str(clip_path),
             media_type="video/mp4",
             filename=clip_path.name if download else None,
-            headers=headers
         )
 
     @app.post("/generate", response_model=GenerateResponse)
@@ -116,11 +112,11 @@ def create_app() -> FastAPI:
                 # Get relative path from output directory
                 try:
                     relative_path = reel_path.relative_to(output_path)
-                    reel_url = f"/clips/{relative_path.as_posix()}"
+                    reel_url = f"/clips/{quote(relative_path.as_posix())}"
                     filename = reel_path.name
                 except ValueError:
                     # If path is not in output dir, use absolute path as fallback
-                    reel_url = f"/clips/{reel_path.name}"
+                    reel_url = f"/clips/{quote(reel_path.name)}"
                     filename = reel_path.name
                 
                 reel_infos.append(

@@ -2,7 +2,7 @@
 python-dotenv>=1.0.0
 
 # YouTube Download
-yt-dlp>=2023.10.7
+yt-dlp[default]>=2026.12.12  # YouTube breaks old versions; also needs Node.js or Deno
 
 # Video Processing
 moviepy>=1.0.3,<2.0  # code uses moviepy.editor, removed in 2.0

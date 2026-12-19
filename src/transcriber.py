@@ -2,8 +2,6 @@
 Speech-to-text transcription module using Whisper
 """
 import json
-import os
-import shutil
 import subprocess
 
 import numpy as np
@@ -12,24 +10,10 @@ from typing import List, Dict, Optional
 import logging
 from pathlib import Path
 
+from src.ffmpeg import find_ffmpeg
+
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
-
-
-def find_ffmpeg() -> str:
-    """Locate FFmpeg: FFMPEG_PATH, then PATH, then the copy bundled with MoviePy."""
-    configured = os.getenv("FFMPEG_PATH")
-    if configured:
-        if os.path.isfile(configured):
-            return configured
-        logger.warning(f"FFMPEG_PATH does not exist, ignoring it: {configured}")
-
-    on_path = shutil.which("ffmpeg")
-    if on_path:
-        return on_path
-
-    import imageio_ffmpeg
-    return imageio_ffmpeg.get_ffmpeg_exe()
 
 
 class Transcriber:

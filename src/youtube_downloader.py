@@ -7,8 +7,20 @@ from pathlib import Path
 from typing import Optional, Dict
 import logging
 
+from src.ffmpeg import find_ffmpeg
+
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# YouTube serves most videos as separate video and audio streams, which yt-dlp
+# merges. H.264 up to 1080p is preferred because reels are 1080 wide.
+VIDEO_FORMAT = (
+    "bestvideo[height<=1080][vcodec^=avc1]+bestaudio[ext=m4a]"
+    "/bestvideo[height<=1080]+bestaudio/best"
+)
+
+# yt-dlp needs a JavaScript runtime for YouTube and only looks for Deno by default
+JS_RUNTIMES = {"deno": {}, "node": {}}
 
 
 class YouTubeDownloader:
@@ -34,7 +46,10 @@ class YouTubeDownloader:
             # Configure yt-dlp options
             ydl_opts = {
                 'outtmpl': str(self.output_dir / '%(title)s.%(ext)s'),
-                'format': 'bestaudio/best' if audio_only else 'best',
+                'format': 'bestaudio/best' if audio_only else VIDEO_FORMAT,
+                'merge_output_format': 'mp4',
+                'ffmpeg_location': find_ffmpeg(),
+                'js_runtimes': JS_RUNTIMES,
                 'quiet': False,
                 'no_warnings': False,
             }
@@ -63,9 +78,7 @@ class YouTubeDownloader:
                 info = ydl.extract_info(url, download=True)
                 
                 # Get downloaded file path
-                filename = ydl.prepare_filename(info)
-                if audio_only:
-                    filename = filename.rsplit('.', 1)[0] + '.mp3'
+                filename = info['requested_downloads'][0]['filepath']
                 
                 result = {
                     'file_path': filename,
@@ -97,7 +110,7 @@ class YouTubeDownloader:
             Dictionary with video metadata
         """
         try:
-            ydl_opts = {'quiet': True}
+            ydl_opts = {'quiet': True, 'js_runtimes': JS_RUNTIMES}
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=False)
                 return {
