@@ -2,6 +2,7 @@
 FastAPI backend for Clipzy Phase 6.
 Expose endpoints to trigger reel generation from a YouTube URL.
 """
+import threading
 from typing import List, Optional
 from pathlib import Path
 from urllib.parse import quote
@@ -59,6 +60,8 @@ def create_app() -> FastAPI:
     output_path = config.OUTPUT_DIR.resolve()
     
     generator = ReelGenerator()
+    # The models are shared, so requests take turns
+    generation_lock = threading.Lock()
 
     @app.get("/health")
     async def health_check():
@@ -84,7 +87,9 @@ def create_app() -> FastAPI:
         )
 
     @app.post("/generate", response_model=GenerateResponse)
-    async def generate_reels(payload: GenerateRequest):
+    def generate_reels(payload: GenerateRequest):
+        # Not async: FastAPI then runs this in a worker thread, so the server
+        # keeps answering other requests during the minutes this takes
         if payload.min_duration >= payload.max_duration:
             raise HTTPException(
                 status_code=400,
@@ -92,13 +97,14 @@ def create_app() -> FastAPI:
             )
 
         try:
-            reels = generator.generate_reels(
-                youtube_url=str(payload.youtube_url),
-                num_segments=payload.num_segments,
-                min_duration=payload.min_duration,
-                max_duration=payload.max_duration,
-                add_captions=payload.add_captions,
-            )
+            with generation_lock:
+                reels = generator.generate_reels(
+                    youtube_url=str(payload.youtube_url),
+                    num_segments=payload.num_segments,
+                    min_duration=payload.min_duration,
+                    max_duration=payload.max_duration,
+                    add_captions=payload.add_captions,
+                )
 
             if not reels:
                 raise HTTPException(

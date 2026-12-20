@@ -181,9 +181,7 @@ transcript,start_time,end_time,duration,is_viral,views,likes,shares,topic,source
 5. Export as MP4
 
 **Key Functions:**
-- `trim_video()`: Cut video segment
-- `resize_to_reel()`: Convert to 9:16 format
-- `add_captions()`: Overlay text captions
+- `create_reel()`: Trim, convert to 9:16 and overlay captions in one encode
 - `export_reel()`: Save final reel
 
 **Technical Details:**

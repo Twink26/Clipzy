@@ -5,12 +5,12 @@ Handles video trimming, resizing, and caption overlay for reel generation
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 import logging
+import uuid
 
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-from moviepy.editor import VideoFileClip, TextClip, CompositeVideoClip, ImageClip
-from moviepy.video.fx import resize
+from moviepy.editor import VideoFileClip
 
 import config
 
@@ -38,10 +38,10 @@ def load_caption_font(size: int) -> ImageFont.ImageFont:
     return ImageFont.load_default(size)
 
 
-def render_caption(text: str, max_width: int) -> np.ndarray:
+def render_text(text: str, max_width: int, font_size: int, color: str) -> np.ndarray:
     """Draw wrapped, centered, outlined text on a transparent RGBA image."""
-    font = load_caption_font(config.CAPTION_FONT_SIZE)
-    stroke = max(2, config.CAPTION_FONT_SIZE // 12)
+    font = load_caption_font(font_size)
+    stroke = max(2, font_size // 12)
     measure = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
 
     lines = []
@@ -59,7 +59,7 @@ def render_caption(text: str, max_width: int) -> np.ndarray:
     ImageDraw.Draw(image).multiline_text(
         (1 - left, 1 - top),
         wrapped,
-        fill=config.CAPTION_COLOR,
+        fill=color,
         stroke_fill=config.CAPTION_BACKGROUND,
         **style,
     )
@@ -103,6 +103,28 @@ def fit_frame_on_blur(frame: np.ndarray, size: Tuple[int, int]) -> np.ndarray:
     return canvas
 
 
+class Overlay:
+    """An RGBA image shown on the reel at (x, y) between two times."""
+
+    def __init__(self, image: np.ndarray, x: int, y: int, start: float = 0,
+                 end: float = float("inf"), opacity: float = 1.0):
+        # Cut off anything outside the reel
+        width, height = config.TARGET_RESOLUTION
+        left, top = max(0, -x), max(0, -y)
+        image = image[top:height - y, left:width - x].astype(np.float32)
+        self.x, self.y = x + left, y + top
+        self.start, self.end = start, end
+        alpha = image[:, :, 3:] / 255 * opacity
+        self.color = image[:, :, :3] * alpha + 0.5  # + 0.5 rounds to nearest
+        self.keep = 1 - alpha
+
+    def draw(self, frame: np.ndarray) -> None:
+        # Blending only this area is much faster than MoviePy's CompositeVideoClip
+        h, w = self.color.shape[:2]
+        area = frame[self.y:self.y + h, self.x:self.x + w]
+        area[:] = (area * self.keep + self.color).astype(np.uint8)
+
+
 class VideoEditor:
     """Handles video editing operations for reel generation"""
     
@@ -110,276 +132,82 @@ class VideoEditor:
         """Initialize video editor"""
         pass
     
-    def trim_video(self, video_path: str, start_time: float, end_time: float, 
-                   output_path: str = None) -> str:
+    def create_caption(self, text: str, start: float, end: float,
+                       position: str = None) -> Overlay:
         """
-        Trim video segment from start to end time
-        
-        Args:
-            video_path: Path to input video
-            start_time: Start time in seconds
-            end_time: End time in seconds
-            output_path: Path to save trimmed video. If None, creates temp file
-            
-        Returns:
-            Path to trimmed video file
-        """
-        logger.info(f"Trimming video: {start_time}s to {end_time}s")
-        
-        if output_path is None:
-            output_path = str(Path(video_path).parent / f"trimmed_{start_time}_{end_time}.mp4")
-        
-        try:
-            video = VideoFileClip(video_path)
-            trimmed = video.subclip(start_time, end_time)
-            trimmed.write_videofile(
-                output_path,
-                codec='libx264',
-                audio_codec='aac',
-                temp_audiofile='temp-audio.m4a',
-                remove_temp=True,
-                verbose=False,
-                logger=None
-            )
-            trimmed.close()
-            video.close()
-            
-            logger.info(f"Trimmed video saved to: {output_path}")
-            return output_path
-            
-        except Exception as e:
-            logger.error(f"Error trimming video: {str(e)}")
-            raise
-    
-    def resize_to_reel(self, video_path: str, output_path: str = None) -> str:
-        """
-        Resize video to reel format (9:16 aspect ratio), as set by config.REEL_FIT
-        
-        Args:
-            video_path: Path to input video
-            output_path: Path to save resized video. If None, overwrites input
-            
-        Returns:
-            Path to resized video file
-        """
-        logger.info("Resizing video to 9:16 aspect ratio...")
-        
-        if output_path is None:
-            output_path = video_path
-        
-        target_width, target_height = config.TARGET_RESOLUTION
-        
-        try:
-            video = VideoFileClip(video_path)
-            size = (target_width, target_height)
-            frame_fit = fill_frame if config.REEL_FIT == "crop" else fit_frame_on_blur
-            resized = video.fl_image(lambda frame: frame_fit(frame, size))
-            
-            resized.write_videofile(
-                output_path,
-                codec='libx264',
-                audio_codec='aac',
-                temp_audiofile='temp-audio.m4a',
-                remove_temp=True,
-                verbose=False,
-                logger=None
-            )
-            
-            resized.close()
-            video.close()
-            
-            logger.info(f"Resized video saved to: {output_path}")
-            return output_path
-            
-        except Exception as e:
-            logger.error(f"Error resizing video: {str(e)}")
-            raise
-    
-    def create_caption_clip(self, text: str, duration: float, 
-                           start_time: float = 0, position: str = None) -> ImageClip:
-        """
-        Create a text caption clip
+        Create a caption
         
         Args:
             text: Caption text
-            duration: Duration of caption in seconds
-            start_time: Start time in video
+            start: Time in the reel when it appears
+            end: Time in the reel when it disappears
             position: Position ('top', 'center', 'bottom'). If None, uses config
-            
-        Returns:
-            ImageClip with the rendered caption
         """
         position = position or config.CAPTION_POSITION
-        
-        # Drawn with Pillow because MoviePy's TextClip needs ImageMagick
-        image = render_caption(text, max_width=config.TARGET_RESOLUTION[0] - 100)
-
-        # Determine vertical position
-        target_height = config.TARGET_RESOLUTION[1]
-        if position == 'top':
-            y_pos = 100
-        elif position == 'center':
-            y_pos = (target_height - image.shape[0]) // 2
-        else:  # bottom
-            y_pos = target_height - 150 - image.shape[0]
-
-        return (
-            ImageClip(image)
-            .set_duration(duration)
-            .set_start(start_time)
-            .set_position(('center', y_pos))
+        width, height = config.TARGET_RESOLUTION
+        image = render_text(
+            text,
+            max_width=width - 100,
+            font_size=config.CAPTION_FONT_SIZE,
+            color=config.CAPTION_COLOR,
         )
-    
-    def add_captions(self, video_path: str, captions: List[Dict], 
-                    output_path: str = None) -> str:
-        """
-        Add captions to video
-        
-        Args:
-            video_path: Path to input video
-            captions: List of caption dicts with 'text', 'start', 'end' keys
-            output_path: Path to save video with captions. If None, overwrites input
-            
-        Returns:
-            Path to video with captions
-        """
-        logger.info(f"Adding {len(captions)} captions to video...")
-        
-        if output_path is None:
-            output_path = video_path
-        
-        try:
-            video = VideoFileClip(video_path)
-            
-            # Create caption clips
-            caption_clips = []
-            for caption in captions:
-                text = caption.get('text', '')
-                start = caption.get('start', 0)
-                end = caption.get('end', start + 2)
-                duration = end - start
-                position = caption.get('position', None)
-                
-                if text:
-                    txt_clip = self.create_caption_clip(text, duration, start, position)
-                    caption_clips.append(txt_clip)
-            
-            # Composite video with captions
-            final_video = CompositeVideoClip([video] + caption_clips)
-            
-            final_video.write_videofile(
-                output_path,
-                codec='libx264',
-                audio_codec='aac',
-                temp_audiofile='temp-audio.m4a',
-                remove_temp=True,
-                verbose=False,
-                logger=None
-            )
-            
-            final_video.close()
-            video.close()
-            for clip in caption_clips:
-                clip.close()
-            
-            logger.info(f"Video with captions saved to: {output_path}")
-            return output_path
-            
-        except Exception as e:
-            logger.error(f"Error adding captions: {str(e)}")
-            raise
 
-    def apply_branding_overlay(self, video_path: str, output_path: str = None) -> str:
-        """
-        Apply branding (text or image watermark) to video.
-        """
+        if position == 'top':
+            y = 100
+        elif position == 'center':
+            y = (height - image.shape[0]) // 2
+        else:  # bottom
+            y = height - 150 - image.shape[0]
+        return Overlay(image, (width - image.shape[1]) // 2, y, start, end)
+
+    def create_branding(self) -> List[Overlay]:
+        """Create the logo and text watermark set in the config, if any."""
         if not config.BRANDING_ENABLED:
-            logger.info("Branding disabled; skipping overlay.")
-            return video_path
+            return []
 
-        if output_path is None:
-            output_path = video_path
+        width, height = config.TARGET_RESOLUTION
+        images = []
+        if config.BRANDING_IMAGE_PATH:
+            if Path(config.BRANDING_IMAGE_PATH).exists():
+                logo = Image.open(config.BRANDING_IMAGE_PATH).convert("RGBA")
+                logo_width = min(200, int(width * 0.2))
+                logo_height = max(1, round(logo.height * logo_width / logo.width))
+                images.append(np.array(logo.resize((logo_width, logo_height))))
+            else:
+                logger.warning(f"Branding image not found: {config.BRANDING_IMAGE_PATH}")
 
-        try:
-            video = VideoFileClip(video_path)
-            clips = [video]
+        if config.BRANDING_TEXT.strip():
+            images.append(render_text(
+                config.BRANDING_TEXT,
+                max_width=width // 2,
+                font_size=config.BRANDING_TEXT_SIZE,
+                color=config.BRANDING_TEXT_COLOR,
+            ))
 
-            # Determine position
-            pos = config.BRANDING_POSITION.lower()
-            alignment_map = {
-                "top-left": ("left", "top"),
-                "top-right": ("right", "top"),
-                "bottom-left": ("left", "bottom"),
-                "bottom-right": ("right", "bottom"),
-            }
-            position = alignment_map.get(pos, ("right", "top"))
-
-            # Branding image
-            branding_image = config.BRANDING_IMAGE_PATH
-            if branding_image:
-                image_path = Path(branding_image)
-                if image_path.exists():
-                    logo_clip = (
-                        ImageClip(str(image_path))
-                        .set_duration(video.duration)
-                        .resize(width=min(200, int(video.w * 0.2)))
-                        .set_position(position)
-                        .set_opacity(config.BRANDING_OPACITY)
-                    )
-                    clips.append(logo_clip)
-                else:
-                    logger.warning(f"Branding image not found: {branding_image}")
-
-            # Branding text
-            branding_text = config.BRANDING_TEXT.strip()
-            if branding_text:
-                text_clip = (
-                    TextClip(
-                        branding_text,
-                        fontsize=config.BRANDING_TEXT_SIZE,
-                        color=config.BRANDING_TEXT_COLOR,
-                        font="Arial-Bold",
-                        method="caption",
-                    )
-                    .set_duration(video.duration)
-                    .set_position(position)
-                    .set_opacity(config.BRANDING_OPACITY)
-                )
-                clips.append(text_clip)
-
-            final_video = CompositeVideoClip(clips)
-            final_video.write_videofile(
-                output_path,
-                codec="libx264",
-                audio_codec="aac",
-                temp_audiofile="temp-audio.m4a",
-                remove_temp=True,
-                verbose=False,
-                logger=None,
+        position = config.BRANDING_POSITION.lower()
+        return [
+            Overlay(
+                image,
+                x=0 if position.endswith("left") else width - image.shape[1],
+                y=height - image.shape[0] if position.startswith("bottom") else 0,
+                opacity=config.BRANDING_OPACITY,
             )
+            for image in images
+        ]
 
-            final_video.close()
-            video.close()
-            for clip in clips[1:]:
-                clip.close()
-
-            logger.info(f"Branding overlay applied: {output_path}")
-            return output_path
-
-        except Exception as e:
-            logger.error(f"Error applying branding overlay: {str(e)}")
-            raise
-    
     def create_reel(self, video_path: str, start_time: float, end_time: float,
                    captions: List[Dict] = None, output_path: str = None) -> str:
         """
-        Create a complete reel: trim, resize, and add captions
+        Create a complete reel. Trimming, fitting to 9:16, branding and captions
+        are all applied in one encode, which is faster and loses less quality
+        than saving the video after each step.
         
         Args:
             video_path: Path to input video
             start_time: Start time in seconds
             end_time: End time in seconds
-            captions: List of caption dicts (optional)
+            captions: List of caption dicts with 'text', 'start' and 'end' (optional).
+                Times are relative to the input video.
             output_path: Path to save final reel. If None, generates filename
             
         Returns:
@@ -391,64 +219,56 @@ class VideoEditor:
             video_name = Path(video_path).stem
             output_path = str(config.OUTPUT_DIR / f"reel_{video_name}_{start_time}_{end_time}.mp4")
         
-        # Ensure output directory exists
-        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        output = Path(output_path)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        # Encode under a temporary name so a failed run never leaves a broken reel
+        temp_name = f"temp_{uuid.uuid4().hex}"
+        temp_video = output.parent / f"{temp_name}.mp4"
+        temp_audio = output.parent / f"{temp_name}.m4a"
         
+        video = None
         try:
-            # Step 1: Trim video
-            temp_trimmed = str(Path(output_path).parent / f"temp_trimmed_{start_time}.mp4")
-            self.trim_video(video_path, start_time, end_time, temp_trimmed)
+            video = VideoFileClip(video_path)
+            trimmed = video.subclip(start_time, min(end_time, video.duration))
             
-            # Step 2: Resize to reel format
-            temp_resized = str(Path(output_path).parent / f"temp_resized_{start_time}.mp4")
-            self.resize_to_reel(temp_trimmed, temp_resized)
-
-            working_path = temp_resized
-
-            # Step 3: Apply branding if enabled
-            temp_branded = None
-            if config.BRANDING_ENABLED:
-                temp_branded = str(Path(output_path).parent / f"temp_branded_{start_time}.mp4")
-                working_path = self.apply_branding_overlay(temp_resized, temp_branded)
-                Path(temp_resized).unlink(missing_ok=True)
+            frame_fit = fill_frame if config.REEL_FIT == "crop" else fit_frame_on_blur
+            overlays = self.create_branding()
+            for caption in captions or []:
+                start = max(0, caption.get('start', 0) - start_time)
+                end = min(trimmed.duration, caption.get('end', end_time) - start_time)
+                if caption.get('text') and end > start:
+                    overlays.append(self.create_caption(
+                        caption['text'], start, end, caption.get('position')
+                    ))
             
-            # Step 4: Add captions if provided
-            if captions:
-                # Adjust caption timestamps relative to start_time
-                adjusted_captions = []
-                for caption in captions:
-                    adj_caption = caption.copy()
-                    adj_caption['start'] = caption.get('start', 0) - start_time
-                    adj_caption['end'] = caption.get('end', end_time) - start_time
-                    # Ensure timestamps are within clip duration
-                    adj_caption['start'] = max(0, adj_caption['start'])
-                    adj_caption['end'] = min(end_time - start_time, adj_caption['end'])
-                    adjusted_captions.append(adj_caption)
-                
-                self.add_captions(working_path, adjusted_captions, output_path)
-                
-                # Clean up temp files
-                Path(temp_trimmed).unlink(missing_ok=True)
-                if working_path != output_path:
-                    Path(working_path).unlink(missing_ok=True)
-                if temp_branded:
-                    Path(temp_branded).unlink(missing_ok=True)
-            else:
-                # No captions, just rename resized file
-                Path(working_path).replace(output_path)
-                Path(temp_trimmed).unlink(missing_ok=True)
-                if temp_branded:
-                    Path(temp_branded).unlink(missing_ok=True)
+            def make_frame(get_frame, t):
+                frame = frame_fit(get_frame(t), config.TARGET_RESOLUTION)
+                for overlay in overlays:
+                    if overlay.start <= t < overlay.end:
+                        overlay.draw(frame)
+                return frame
+
+            reel = trimmed.fl(make_frame)
+            reel.write_videofile(
+                str(temp_video),
+                fps=video.fps,
+                codec='libx264',
+                audio_codec='aac',
+                temp_audiofile=str(temp_audio),
+                remove_temp=True,
+                verbose=False,
+                logger=None
+            )
+            temp_video.replace(output)
             
             logger.info(f"Reel created successfully: {output_path}")
             return output_path
             
         except Exception as e:
             logger.error(f"Error creating reel: {str(e)}")
-            # Clean up temp files on error
-            Path(temp_trimmed).unlink(missing_ok=True)
-            Path(temp_resized).unlink(missing_ok=True)
-            if 'temp_branded' in locals() and temp_branded:
-                Path(temp_branded).unlink(missing_ok=True)
             raise
-
+        finally:
+            if video is not None:
+                video.close()
+            temp_video.unlink(missing_ok=True)
+            temp_audio.unlink(missing_ok=True)
