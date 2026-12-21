@@ -67,7 +67,10 @@ class Transcriber:
             result = self.model.transcribe(
                 audio,
                 language=language,
-                word_timestamps=True
+                word_timestamps=True,
+                # Otherwise one unpunctuated passage makes Whisper drop punctuation
+                # for the rest of a long video, and clips need sentence ends
+                condition_on_previous_text=False
             )
             
             # Process segments with timestamps
