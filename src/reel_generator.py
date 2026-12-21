@@ -12,6 +12,7 @@ from src.transcriber import Transcriber
 from src.nlp_analyzer import NLPAnalyzer
 from src.video_editor import VideoEditor
 from src.dataset_processor import DatasetProcessor
+from src.replay_model import ReplayModel
 from src.segmenter import build_captions, build_candidates, select_top_segments
 
 import config
@@ -35,15 +36,33 @@ class ReelGenerator:
         self.video_editor = VideoEditor()
         self.dataset_processor = DatasetProcessor()
 
-        # Try to load trained model
+        self.replay_model = None
         try:
-            if Path(config.MODEL_PATH).exists():
+            if Path(config.REPLAY_MODEL_PATH).exists():
+                self.replay_model = ReplayModel()
+                logger.info("Loaded replay model")
+            elif Path(config.MODEL_PATH).exists():
                 self.nlp_analyzer.load_model()
-                logger.info("Loaded existing trained model")
+                logger.info("Loaded older model; run train_replayed.py for a better one")
             else:
                 logger.warning("No trained model found.")
         except Exception as e:
             logger.warning(f"Could not load model: {str(e)}")
+
+    def score_with_older_model(self, candidates: List[Dict]) -> List[Dict]:
+        segments = []
+        for candidate in candidates:
+            try:
+                viral_score = self.nlp_analyzer.predict_segment(
+                    candidate["text"],
+                    duration=candidate["duration"],
+                    dataset_processor=self.dataset_processor
+                )["viral_score"]
+            except Exception as e:
+                logger.warning(f"Error scoring segment at {candidate['start_time']}s: {e}")
+                viral_score = 0.0
+            segments.append({**candidate, "viral_score": viral_score})
+        return segments
 
     def download_and_transcribe(self, youtube_url: str) -> Dict:
         logger.info(f"Processing YouTube URL: {youtube_url}")
@@ -79,37 +98,14 @@ class ReelGenerator:
 
         logger.info(f"Detecting interesting segments (min: {min_duration}s, max: {max_duration}s)...")
 
-        segments = []
-
         candidates = build_candidates(transcription, min_duration, max_duration)
         logger.info(f"Scoring {len(candidates)} candidate segments...")
 
-        for candidate in candidates:
-            current_time = candidate["start_time"]
-            duration = candidate["duration"]
-            segment_text = candidate["text"]
-
-            # Score using NLP model
-            try:
-                prediction = self.nlp_analyzer.predict_segment(
-                    segment_text,
-                    duration=duration,
-                    dataset_processor=self.dataset_processor
-                )
-                viral_score = prediction["viral_score"]
-            except Exception as e:
-                logger.warning(f"Error scoring segment at {current_time}s: {e}")
-                viral_score = 0.0
-
-            segments.append({**candidate, "viral_score": viral_score})
-
-        # FIX 2: Add viral score threshold (most important fix)
-        segments = [s for s in segments if s["viral_score"] >= 0.40]
-
-        if not segments:
-            logger.warning("NO segments passed viral-score threshold (0.40).")
+        # No minimum score: scores only rank moments within one video
+        if self.replay_model:
+            segments = self.replay_model.score(candidates, transcription, self.dataset_processor)
         else:
-            logger.info(f"{len(segments)} segments passed viral-score threshold.")
+            segments = self.score_with_older_model(candidates)
 
         # Best N that don't overlap each other
         top_segments = select_top_segments(segments, num_segments)

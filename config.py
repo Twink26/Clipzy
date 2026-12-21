@@ -33,6 +33,8 @@ WHISPER_MODEL = os.getenv("WHISPER_MODEL", "base")  # tiny, base, small, medium,
 LANGUAGE = os.getenv("LANGUAGE", "en")
 
 # NLP settings
+# Made by train_replayed.py. MODEL_PATH, the older model, is used if this is missing.
+REPLAY_MODEL_PATH = os.getenv("REPLAY_MODEL_PATH", str(MODELS_DIR / "replay_model.joblib"))
 MODEL_PATH = os.getenv("MODEL_PATH", str(MODELS_DIR / "viral_detector.pkl"))
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
 MIN_SEGMENT_SCORE = float(os.getenv("MIN_SEGMENT_SCORE", 0.6))  # Minimum score for viral detection

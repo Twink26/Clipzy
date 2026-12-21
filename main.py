@@ -86,7 +86,7 @@ Examples:
         config.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     
     # Check if model exists
-    if not Path(config.MODEL_PATH).exists():
+    if not Path(config.REPLAY_MODEL_PATH).exists() and not Path(config.MODEL_PATH).exists():
         logger.warning("=" * 60)
         logger.warning("WARNING: No trained model found!")
         logger.warning("=" * 60)

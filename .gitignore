@@ -40,6 +40,7 @@ ENV/
 # Data directories
 data/downloads/
 data/raw/*.csv
+data/raw/replayed/
 data/processed/*.csv
 data/models/*.pkl
 data/models/*.joblib
