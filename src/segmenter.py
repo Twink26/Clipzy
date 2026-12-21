@@ -6,6 +6,7 @@ from typing import Dict, List
 SENTENCE_ENDINGS = (".", "?", "!", "…", "।")
 PAUSE_SECONDS = 0.8  # a silence this long counts as a sentence break
 START_SPACING = 5.0  # minimum gap between candidate start times
+SAME_STORY_SECONDS = 20.0  # picks closer than this are probably one story
 END_PADDING = 0.3  # keeps the last word from being clipped
 
 CAPTION_MAX_WORDS = 5
@@ -48,12 +49,13 @@ def _ends_sentence(words: List[Dict], i: int) -> bool:
 
 
 def build_candidates(
-    transcription: Dict, min_duration: float, max_duration: float
+    transcription: Dict, min_duration: float, max_duration: float, every_edge: bool = False
 ) -> List[Dict]:
     """
     Build clips of min_duration to max_duration seconds that start and end on
     sentence boundaries. Each start gets a short, a medium and a long version.
     If no sentence ends inside the allowed range, the clip ends on a word.
+    With every_edge, all sentence starts and ends are combined instead.
     """
     words = get_words(transcription)
     video_end = transcription["duration"]
@@ -67,7 +69,7 @@ def build_candidates(
             # Without sentence breaks for a while, start mid-sentence anyway
             if start - last_start < max_duration:
                 continue
-        if last_start is not None and start - last_start < START_SPACING:
+        if not every_edge and last_start is not None and start - last_start < START_SPACING:
             continue
         if start + min_duration > video_end:
             break
@@ -86,7 +88,9 @@ def build_candidates(
         # Nothing long enough: the next word is far off, so pad with the pause
         ends = ends or in_range[-1:]
 
-        chosen = {min(ends, key=lambda i: abs(words[i]["end"] - start - t)) for t in targets}
+        chosen = set(ends) if every_edge else {
+            min(ends, key=lambda i: abs(words[i]["end"] - start - t)) for t in targets
+        }
         for last in sorted(chosen):
             end = words[last]["end"] + END_PADDING
             if last + 1 < len(words):
@@ -97,22 +101,28 @@ def build_candidates(
                 "end_time": round(end, 2),
                 "duration": round(end - start, 2),
                 "text": " ".join(w["text"] for w in words[first:last + 1]),
+                "words": (first, last),
             })
     return candidates
 
 
 def select_top_segments(segments: List[Dict], limit: int) -> List[Dict]:
-    """Pick the highest-scoring segments that don't overlap each other."""
+    """
+    Pick the best segments that don't overlap. Segments close together are
+    usually one story, so those are only used if there is nothing else.
+    """
+    ranked = sorted(segments, key=lambda s: s.get("rank_score", s["viral_score"]), reverse=True)
     selected = []
-    for segment in sorted(segments, key=lambda s: s["viral_score"], reverse=True):
-        if len(selected) == limit:
-            break
-        if all(
-            segment["end_time"] <= other["start_time"]
-            or segment["start_time"] >= other["end_time"]
-            for other in selected
-        ):
-            selected.append(segment)
+    for gap in (SAME_STORY_SECONDS, 0):
+        for segment in ranked:
+            if len(selected) == limit:
+                return selected
+            if all(
+                segment["end_time"] + gap <= other["start_time"]
+                or segment["start_time"] >= other["end_time"] + gap
+                for other in selected
+            ):
+                selected.append(segment)
     return selected
 
 

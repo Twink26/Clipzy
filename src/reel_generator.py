@@ -12,8 +12,9 @@ from src.transcriber import Transcriber
 from src.nlp_analyzer import NLPAnalyzer
 from src.video_editor import VideoEditor
 from src.dataset_processor import DatasetProcessor
+from src.clip_edges import rank_by_edges
 from src.replay_model import ReplayModel
-from src.segmenter import build_captions, build_candidates, select_top_segments
+from src.segmenter import build_captions, build_candidates, get_words, select_top_segments
 
 import config
 
@@ -98,16 +99,21 @@ class ReelGenerator:
 
         logger.info(f"Detecting interesting segments (min: {min_duration}s, max: {max_duration}s)...")
 
-        candidates = build_candidates(transcription, min_duration, max_duration)
+        candidates = build_candidates(
+            transcription, min_duration, max_duration, every_edge=self.replay_model is not None
+        )
         logger.info(f"Scoring {len(candidates)} candidate segments...")
 
         # No minimum score: scores only rank moments within one video
         if self.replay_model:
             segments = self.replay_model.score(candidates, transcription, self.dataset_processor)
+            segments = rank_by_edges(
+                segments, get_words(transcription), self.dataset_processor,
+                min_duration, max_duration
+            )
         else:
             segments = self.score_with_older_model(candidates)
 
-        # Best N that don't overlap each other
         top_segments = select_top_segments(segments, num_segments)
 
         logger.info(f"Returning {len(top_segments)} segments.")
