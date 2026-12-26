@@ -17,11 +17,34 @@ logger = logging.getLogger(__name__)
 WINDOW_SECONDS = 30  # the model learned from parts of this length
 WINDOW_STEP = 10
 MIN_WORDS = 15
-AD = re.compile(
-    r"\bsponsor|\bpromo code|\bcode [A-Z]{4,}|% off|percent off|free trial|"
-    r"\b(?:dot com|\.com) ?(?:slash|/)|today's episode is brought|terms and conditions",
-    re.IGNORECASE,
+# Phrases from an advertisement's offer, which usually comes at its end
+AD_OFFER = (
+    r"\bpromo code|\b(?:use|using|enter|with) (?:(?:my|our|the) )?code (?!words?\b)\w+|"
+    r"% off|percent off|\bfree trial|money[- ]back guarantee|"
+    r"\b(?:dot com|\.com),? ?(?:slash|/)|today's episode is (?:also )?brought|"
+    r"\bterms and conditions"
 )
+OFFER = re.compile(AD_OFFER, re.IGNORECASE)
+# "Sponsor" also comes up in conversation, so alone it only rules out its own clip
+AD = re.compile(AD_OFFER + r"|\bsponsor", re.IGNORECASE)
+AD_LEAD_UP = 60  # seconds of advertisement before the first offer phrase
+AD_TAIL = 10  # and after the last one
+
+
+def find_ads(words: List[Dict]) -> List[tuple]:
+    """Return (start, end) times of the advertisements in a transcript."""
+    text = " ".join(w["text"] for w in words)
+    word_positions = np.cumsum([0] + [len(w["text"]) + 1 for w in words[:-1]])
+    ads = []
+    for match in OFFER.finditer(text):
+        first = np.searchsorted(word_positions, match.start(), side="right") - 1
+        last = np.searchsorted(word_positions, match.end() - 1, side="right") - 1
+        start, end = words[first]["start"] - AD_LEAD_UP, words[last]["end"] + AD_TAIL
+        if ads and start <= ads[-1][1]:
+            ads[-1] = (ads[-1][0], end)
+        else:
+            ads.append((max(0, start), end))
+    return ads
 
 
 def compute_features(processor, texts: List[str], durations: List[float]):
@@ -72,9 +95,12 @@ class ReplayModel:
         window_scores = self.model.predict(np.hstack([embeddings, features]))
 
         starts = np.array(starts)
+        ads = find_ads(words)
         scored = []
         for clip in candidates:
-            if AD.search(clip["text"]):
+            if AD.search(clip["text"]) or any(
+                clip["start_time"] < end and clip["end_time"] > start for start, end in ads
+            ):
                 continue
             overlap = np.minimum(starts + WINDOW_SECONDS, clip["end_time"]) - np.maximum(
                 starts, clip["start_time"]

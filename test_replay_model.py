@@ -4,7 +4,7 @@ Run with: python test_replay_model.py
 """
 import numpy as np
 
-from src.replay_model import AD, ReplayModel
+from src.replay_model import AD, ReplayModel, find_ads
 
 
 class FakeProcessor:
@@ -50,7 +50,32 @@ def test_length_alone_does_not_change_the_score():
 
 def test_ads_are_left_out():
     assert score([clip(60, 90, "Use code PODCAST for 20% off")]) == []
-    assert not AD.search("the moral code of honor was off")
+    for talk in ("the moral code of honor was off", "a ZIP code ending in six", "use code words"):
+        assert not AD.search(talk)
+
+
+def spoken(text, start):
+    return [
+        {"text": word, "start": start + i / 2, "end": start + i / 2 + 0.5}
+        for i, word in enumerate(text.split())
+    ]
+
+
+def test_whole_ad_is_found_from_its_offer():
+    words = (
+        spoken("we were talking about life", 0)
+        + spoken("this supplement helps my recovery", 200)
+        + spoken("it has a 30-day money-back guarantee", 240)
+        + spoken("so use the code PODCAST at checkout", 260)
+        + spoken("welcome back to the show", 400)
+    )
+    [(start, end)] = find_ads(words)
+    assert 100 < start <= 200 and 262 < end < 400
+
+
+def test_talking_about_sponsors_is_not_an_ad_break():
+    assert find_ads(spoken("he got the league to sponsor the team", 100)) == []
+    assert find_ads([]) == []
 
 
 if __name__ == "__main__":
