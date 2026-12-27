@@ -3,7 +3,9 @@ Tests for choosing where clips start and end. Run with: python test_clip_edges.p
 """
 import numpy as np
 
-from src.clip_edges import opening_penalty, rank_by_edges, split_sentences, topic_changes
+from src.clip_edges import (
+    ending_penalty, hold_ending, opening_penalty, rank_by_edges, split_sentences, topic_changes
+)
 from src.segmenter import build_candidates, get_words, select_top_segments
 
 
@@ -63,6 +65,52 @@ def test_openings_that_need_earlier_context_are_marked_down():
         ("That was fun.", "Great."),
     ]:
         assert opening_penalty([before, opening], 1) > 0, opening
+
+
+def test_endings_that_stop_too_early_are_marked_down():
+    for last, following in [
+        ("I just fell in love with it.", "Ryan lived here first."),
+        ("Let's not forget that.", "Ryan lived here first."),
+        ("That's the worst.", "Yeah, I'm way off."),
+    ]:
+        assert ending_penalty([last, following], 0, 0.1) == 0, last
+    for last, following in [
+        ("And you can think about it this way.", "Your brain is an orchestra."),
+        ("So let's have a look at that quickly.", "What a room."),
+        ("All right, here we go.", "Ten."),
+        ("What really helped me is this.", "Two networks."),
+        ("You have to do two things at once.", "Lower the volume."),
+        ("Zeppelin, oh, don't...", "Go get it."),
+        ("It isn't about your inability to focus.", "It is about something else."),
+    ]:
+        assert ending_penalty([last, following], 0, 0.1) > 0, last
+    # After a real pause the next sentence is a new thought
+    assert ending_penalty(["She left.", "But it rained."], 0, 2.0) == 0
+
+
+def test_clip_runs_on_through_laughter_but_not_into_speech():
+    def ending(next_word, laughing=()):
+        words = [{"text": "Boom.", "start": 19, "end": 20}, {"text": "So", "start": next_word}]
+        clip = {"words": (0, 0), "start_time": 0, "end_time": 20.3}
+        reactions = np.array([float(second in laughing) for second in range(60)])
+        return hold_ending(clip, words, reactions, max_duration=60)["end_time"]
+
+    assert ending(40) == 20.7
+    assert ending(40, laughing=(20, 21)) == 22.5
+    assert ending(40, laughing=range(20, 40)) == 23
+    assert ending(21, laughing=range(20, 40)) == 20.95
+
+
+def test_prefers_to_end_on_a_laugh():
+    data = transcript([CAR] * 12)
+    clips = [{**c, "viral_score": 0.5} for c in build_candidates(data, 15, 40, every_edge=True)]
+    reactions = np.zeros(60)
+    reactions[30] = 0.9
+    args = (clips, get_words(data), FakeProcessor, 15, 40)
+    quiet = {c["words"]: c["rank_score"] for c in rank_by_edges(*args)}
+    laughing = rank_by_edges(*args, reactions)
+    better = {round(c["end_time"]) for c in laughing if c["rank_score"] > quiet[c["words"]]}
+    assert better == {30}
 
 
 def test_opening_and_is_left_out():

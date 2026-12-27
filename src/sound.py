@@ -18,6 +18,9 @@ YAMNET = {
 }
 
 
+REACTIONS = [*range(13, 19), 58, 61, 62]  # laughter, clapping, cheering and applause
+
+
 class SoundRecogniser:
     """Recognises 521 kinds of sound"""
 
@@ -30,11 +33,11 @@ class SoundRecogniser:
         """
         Summarise every STEP_SECONDS of the audio: how strongly each kind of
         sound was heard, YAMNet's general description of it, and its loudness
-        in decibels.
+        in decibels. "reactions" is the laughter or applause in every second.
         """
         step = STEP_SECONDS * SAMPLE_RATE
         audio = audio[:max(1, len(audio) // step) * step]
-        sounds, descriptions, loudness = [], [], []
+        sounds, descriptions, loudness, reactions = [], [], [], []
         for start in range(0, len(audio), step * BLOCK_STEPS):
             block = audio[start:start + step * BLOCK_STEPS]
             pieces = max(1, len(block) // step)
@@ -43,6 +46,11 @@ class SoundRecogniser:
             scores, embeddings, _ = self.session.run(None, {"waveform": block})
             sounds += [part.mean(axis=0) for part in np.array_split(scores, pieces)]
             descriptions += [part.mean(axis=0) for part in np.array_split(embeddings, pieces)]
+            reactions += [
+                part[:, REACTIONS].max()
+                for part in np.array_split(scores, max(1, len(block) // SAMPLE_RATE))
+                if len(part)
+            ]
             loudness += [
                 10 * np.log10(np.mean(part ** 2) + 1e-8) for part in np.array_split(block, pieces)
             ]
@@ -50,6 +58,7 @@ class SoundRecogniser:
             "sounds": np.array(sounds, np.float16),
             "descriptions": np.array(descriptions, np.float16),
             "loudness": np.array(loudness, np.float32),
+            "reactions": np.array(reactions, np.float32),
         }
 
 

@@ -12,7 +12,7 @@ from src.transcriber import Transcriber
 from src.nlp_analyzer import NLPAnalyzer
 from src.video_editor import VideoEditor
 from src.dataset_processor import DatasetProcessor
-from src.clip_edges import rank_by_edges
+from src.clip_edges import hold_ending, rank_by_edges
 from src.ffmpeg import load_audio
 from src.replay_model import ReplayModel
 from src.sound import SoundRecogniser
@@ -119,14 +119,17 @@ class ReelGenerator:
             segments = self.replay_model.score(
                 candidates, transcription, self.dataset_processor, sound
             )
+            words = get_words(transcription)
+            reactions = sound["reactions"] if sound else None
             segments = rank_by_edges(
-                segments, get_words(transcription), self.dataset_processor,
-                min_duration, max_duration
+                segments, words, self.dataset_processor, min_duration, max_duration, reactions
             )
         else:
             segments = self.score_with_older_model(candidates)
 
         top_segments = select_top_segments(segments, num_segments)
+        if self.replay_model:
+            top_segments = [hold_ending(s, words, reactions, max_duration) for s in top_segments]
 
         logger.info(f"Returning {len(top_segments)} segments.")
         for s in top_segments:
