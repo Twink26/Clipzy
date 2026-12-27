@@ -2,20 +2,60 @@
 Speech-to-text transcription module using Whisper
 """
 import json
-import subprocess
+import re
+from collections import Counter
 
-import numpy as np
 from faster_whisper import WhisperModel
 from typing import List, Dict, Optional
 import logging
 from pathlib import Path
 
-from src.ffmpeg import find_ffmpeg
+from src.ffmpeg import SAMPLE_RATE, load_audio
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-SAMPLE_RATE = 16000  # what Whisper expects
+# When Whisper gets stuck it retries with more randomness. Above this, it makes up
+# words for laughter and people talking over each other.
+TEMPERATURES = [0.0, 0.2, 0.4]
+MIN_CONFIDENCE = -1.0  # average log probability of about 30 seconds of speech
+MIN_WORD_PROBABILITY = 0.3  # average over one sentence
+MAX_COMPRESSION = 2.4  # text that compresses better than this repeats itself
+MAX_REPEATS = 3
+
+
+def _repeats_itself(text: str) -> bool:
+    """Whether a passage says one phrase of up to eight words over and over."""
+    words = re.findall(r"[\w']+", text.lower())
+    return any(
+        len(words) > MAX_REPEATS * size
+        and sum(a == b for a, b in zip(words, words[size:])) >= 0.9 * (len(words) - size)
+        for size in range(1, 9)
+    )
+
+
+def drop_guesses(segments: List) -> List:
+    """
+    Leave out what Whisper wasn't sure it heard, and phrases it got stuck on.
+    No caption is better than a wrong one.
+    """
+    def key(segment):
+        # Segments from the same 30 seconds or so share these values
+        return segment.avg_logprob, segment.compression_ratio, segment.text.strip().lower()
+
+    counts = Counter(key(s) for s in segments)
+    kept = []
+    for segment in segments:
+        words = segment.words or []
+        stuck = segment.compression_ratio > MAX_COMPRESSION and (
+            counts[key(segment)] > MAX_REPEATS or _repeats_itself(segment.text)
+        )
+        unsure = segment.avg_logprob < MIN_CONFIDENCE or (
+            words and sum(w.probability for w in words) / len(words) < MIN_WORD_PROBABILITY
+        )
+        if not stuck and not unsure:
+            kept.append(segment)
+    return kept
 
 
 class Transcriber:
@@ -28,29 +68,11 @@ class Transcriber:
         Args:
             model_name: Whisper model size (tiny, base, small, medium, large)
         """
-        self.ffmpeg_path = find_ffmpeg()
-        logger.info(f"Using FFmpeg: {self.ffmpeg_path}")
-
         logger.info(f"Loading Whisper model: {model_name}")
         # int8 makes it practical without a graphics card
         self.model = WhisperModel(model_name, device="cpu", compute_type="int8")
         logger.info("Model loaded successfully")
     
-    def load_audio(self, audio_path: str) -> np.ndarray:
-        """Decode a media file to the 16 kHz mono float32 samples Whisper expects."""
-        result = subprocess.run(
-            [
-                self.ffmpeg_path, "-nostdin", "-i", str(audio_path),
-                "-f", "s16le", "-ac", "1", "-acodec", "pcm_s16le",
-                "-ar", str(SAMPLE_RATE), "-",
-            ],
-            capture_output=True,
-        )
-        if result.returncode != 0:
-            error = result.stderr.decode("utf-8", "replace")[-500:]
-            raise RuntimeError(f"FFmpeg could not read audio from {audio_path}: {error}")
-        return np.frombuffer(result.stdout, np.int16).astype(np.float32) / 32768.0
-
     def transcribe(self, audio_path: str, language: str = "en") -> Dict:
         """
         Transcribe audio file to text
@@ -64,19 +86,20 @@ class Transcriber:
         """
         try:
             logger.info(f"Transcribing: {audio_path}")
-            audio = self.load_audio(audio_path)
+            audio = load_audio(audio_path)
             found, info = self.model.transcribe(
                 audio,
                 language=language,
                 word_timestamps=True,
                 # Otherwise one unpunctuated passage makes Whisper drop punctuation
                 # for the rest of a long video, and clips need sentence ends
-                condition_on_previous_text=False
+                condition_on_previous_text=False,
+                temperature=TEMPERATURES
             )
             
-            # The transcribing happens during this loop
+            found = list(found)  # the transcribing happens here
             segments = []
-            for segment in found:
+            for segment in drop_guesses(found):
                 segments.append({
                     'id': segment.id,
                     'start': float(segment.start),
@@ -95,7 +118,8 @@ class Transcriber:
                 'duration': len(audio) / SAMPLE_RATE
             }
             
-            logger.info(f"Transcription complete. Found {len(segments)} segments")
+            logger.info(f"Transcription complete. Found {len(segments)} segments, "
+                        f"left out {len(found) - len(segments)} unclear ones")
             return transcription
             
         except Exception as e:
