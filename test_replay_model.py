@@ -30,6 +30,7 @@ def score(clips):
     ]
     model = ReplayModel.__new__(ReplayModel)
     model.model, model.columns = FakeModel, ["word_count", "duration", "words_per_second"]
+    model.sound_columns = None
     transcript = {"duration": 200, "segments": [{"words": words}]}
     return model.score(clips, transcript, FakeProcessor)
 
@@ -50,8 +51,13 @@ def test_length_alone_does_not_change_the_score():
 
 def test_ads_are_left_out():
     assert score([clip(60, 90, "Use code PODCAST for 20% off")]) == []
+    assert AD.search("Try it for free at our site")
     for talk in ("the moral code of honor was off", "a ZIP code ending in six", "use code words"):
         assert not AD.search(talk)
+
+
+def test_end_of_the_video_is_left_out():
+    assert score([clip(170, 198)]) == [] and len(score([clip(150, 185)])) == 1
 
 
 def spoken(text, start):

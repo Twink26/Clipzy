@@ -13,7 +13,9 @@ from src.nlp_analyzer import NLPAnalyzer
 from src.video_editor import VideoEditor
 from src.dataset_processor import DatasetProcessor
 from src.clip_edges import rank_by_edges
+from src.ffmpeg import load_audio
 from src.replay_model import ReplayModel
+from src.sound import SoundRecogniser
 from src.segmenter import build_captions, build_candidates, get_words, select_top_segments
 
 import config
@@ -38,9 +40,12 @@ class ReelGenerator:
         self.dataset_processor = DatasetProcessor()
 
         self.replay_model = None
+        self.sound_recogniser = None
         try:
             if Path(config.REPLAY_MODEL_PATH).exists():
                 self.replay_model = ReplayModel()
+                if self.replay_model.sound_columns:
+                    self.sound_recogniser = SoundRecogniser()
                 logger.info("Loaded replay model")
             elif Path(config.MODEL_PATH).exists():
                 self.nlp_analyzer.load_model()
@@ -80,8 +85,12 @@ class ReelGenerator:
         result = {
             'video_info': video_info,
             'video_path': video_path,
-            'transcription': transcription
+            'transcription': transcription,
+            'sound': None
         }
+        if self.sound_recogniser:
+            logger.info("Listening for laughter, applause and music...")
+            result['sound'] = self.sound_recogniser.listen(load_audio(video_path))
 
         logger.info(f"Transcription complete: {len(transcription['segments'])} segments")
         return result
@@ -91,7 +100,8 @@ class ReelGenerator:
         transcription: Dict,
         num_segments: int = 5,
         min_duration: float = None,
-        max_duration: float = None
+        max_duration: float = None,
+        sound: Dict = None
     ) -> List[Dict]:
 
         min_duration = min_duration or config.MIN_REEL_DURATION
@@ -106,7 +116,9 @@ class ReelGenerator:
 
         # No minimum score: scores only rank moments within one video
         if self.replay_model:
-            segments = self.replay_model.score(candidates, transcription, self.dataset_processor)
+            segments = self.replay_model.score(
+                candidates, transcription, self.dataset_processor, sound
+            )
             segments = rank_by_edges(
                 segments, get_words(transcription), self.dataset_processor,
                 min_duration, max_duration
@@ -152,7 +164,8 @@ class ReelGenerator:
                 transcription,
                 num_segments=num_segments,
                 min_duration=min_duration,
-                max_duration=max_duration
+                max_duration=max_duration,
+                sound=video_data["sound"]
             )
 
             if not segments:

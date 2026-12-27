@@ -1,5 +1,5 @@
 """
-Scores moments of a podcast by how likely viewers are to replay them, using the
+Scores moments of a video by how likely viewers are to replay them, using the
 model made by train_replayed.py
 """
 import logging
@@ -11,6 +11,7 @@ import numpy as np
 
 import config
 from src.segmenter import get_words
+from src.sound import compute_sound_features
 
 logger = logging.getLogger(__name__)
 
@@ -20,13 +21,14 @@ MIN_WORDS = 15
 # Phrases from an advertisement's offer, which usually comes at its end
 AD_OFFER = (
     r"\bpromo code|\b(?:use|using|enter|with) (?:(?:my|our|the) )?code (?!words?\b)\w+|"
-    r"% off|percent off|\bfree trial|money[- ]back guarantee|"
+    r"% off|percent off|\bfree trial|\bfor free at\b|\bwww\b|money[- ]back guarantee|"
     r"\b(?:dot com|\.com),? ?(?:slash|/)|today's episode is (?:also )?brought|"
     r"\bterms and conditions"
 )
 OFFER = re.compile(AD_OFFER, re.IGNORECASE)
 # "Sponsor" also comes up in conversation, so alone it only rules out its own clip
 AD = re.compile(AD_OFFER + r"|\bsponsor", re.IGNORECASE)
+CLOSING_SHARE = 0.05  # the end of a video is sign-offs, which the model never learned from
 AD_LEAD_UP = 60  # seconds of advertisement before the first offer phrase
 AD_TAIL = 10  # and after the last one
 
@@ -68,12 +70,17 @@ class ReplayModel:
         saved = joblib.load(path or config.REPLAY_MODEL_PATH)
         self.model = saved["model"]
         self.columns = saved["columns"]
+        self.sound_columns = saved.get("sound_columns")  # older models only use words
 
-    def score(self, candidates: List[Dict], transcription: Dict, processor) -> List[Dict]:
+    def score(
+        self, candidates: List[Dict], transcription: Dict, processor, sound: Dict = None
+    ) -> List[Dict]:
         """
-        Add a viral_score to each candidate clip, leaving out advertisements.
+        Add a viral_score to each candidate clip, leaving out advertisements and
+        the end of the video. sound comes from SoundRecogniser.listen, and is
+        needed if the model has sound_columns.
 
-        The podcast is scored in overlapping windows and a clip gets the average
+        The video is scored in overlapping windows and a clip gets the average
         of the windows it covers, so its length doesn't affect its score.
         """
         words = get_words(transcription)
@@ -92,12 +99,21 @@ class ReplayModel:
         )
         if columns != self.columns:
             raise ValueError("The replay model needs retraining: its features have changed")
-        window_scores = self.model.predict(np.hstack([embeddings, features]))
-
         starts = np.array(starts)
+        inputs = [embeddings, features]
+        if self.sound_columns:
+            sound_features, columns = compute_sound_features(sound, starts, starts + WINDOW_SECONDS)
+            if columns != self.sound_columns:
+                raise ValueError("The replay model needs retraining: its sounds have changed")
+            inputs.append(sound_features)
+        window_scores = self.model.predict(np.hstack(inputs))
+
         ads = find_ads(words)
+        closing = transcription["duration"] * (1 - CLOSING_SHARE)
         scored = []
         for clip in candidates:
+            if clip["end_time"] > closing:
+                continue
             if AD.search(clip["text"]) or any(
                 clip["start_time"] < end and clip["end_time"] > start for start, end in ads
             ):

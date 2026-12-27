@@ -121,11 +121,12 @@ python main.py --url "https://www.youtube.com/watch?v=VIDEO_ID" --segments 5
 
 ## Dataset Processing
 
-The project requires dataset processing for training the NLP model:
+Clipzy picks clips with a model trained on YouTube's "most replayed" graphs, using what is said and how it sounds (laughter, applause, music, loudness). The model isn't in the repository, so train it once:
 
-1. **Collect Dataset**: `python collect_dataset.py --interactive`
-2. **Process Dataset**: `python process_dataset.py`
-3. **Train Model**: `python train_model.py`
+1. **Collect data**: `python collect_replayed.py --videos 40` (takes a few hours; safe to stop and rerun)
+2. **Train the model**: `python train_replayed.py`
+
+The older `collect_dataset.py`, `process_dataset.py` and `train_model.py` train a simpler model, used only if this one is missing.
 
 ## Configuration
 
