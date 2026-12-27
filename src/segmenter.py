@@ -55,7 +55,8 @@ def build_candidates(
     Build clips of min_duration to max_duration seconds that start and end on
     sentence boundaries. Each start gets a short, a medium and a long version.
     If no sentence ends inside the allowed range, the clip ends on a word.
-    With every_edge, all sentence starts and ends are combined instead.
+    With every_edge, all sentence starts and ends are combined instead, and a
+    sentence's opening "And" is left out.
     """
     words = get_words(transcription)
     video_end = transcription["duration"]
@@ -74,6 +75,14 @@ def build_candidates(
         if start + min_duration > video_end:
             break
         last_start = start
+        if (
+            every_edge
+            and words[first]["text"].lower().rstrip(",") == "and"
+            and not _ends_sentence(words, first)
+            and words[first + 1]["start"] + min_duration <= video_end
+        ):
+            first += 1
+            start = words[first]["start"]
 
         in_range = []
         for i in range(first, len(words)):
@@ -161,4 +170,7 @@ def build_captions(transcription: Dict, start_time: float, end_time: float) -> L
                 "start": start,
                 "end": end,
             })
+    if captions:
+        first = captions[0]["text"]
+        captions[0]["text"] = first[:1].upper() + first[1:]
     return captions

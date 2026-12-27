@@ -18,6 +18,7 @@ QUESTION_NEAR_END = 1.0  # usually the interviewer moving on
 ENDS_MID_SENTENCE = 1.0
 STARTS_MID_THOUGHT = 1.5
 STARTS_MID_SENTENCE = 1.5
+STARTS_AFTER_AND = 0.5  # it still continues an earlier thought, but often stands alone
 STARTS_ON_ANSWER = 1.0  # the question came just before the clip
 POINTS_BACK = 1.0  # the first sentence says "its" or "they" about something unheard
 
@@ -32,15 +33,18 @@ MID_THOUGHT = re.compile(
 )
 # Not "it" or "this", which often refer to something in the same sentence
 REFERS_BACK = re.compile(
-    r"\b(he|him|his|she|her|hers|they|them|their|theirs|its|those|these)\b", re.IGNORECASE
+    r"\b(he|him|his|she|her|hers|they|them|their|theirs|its|those|these|"
+    r"(?:for|of|about|by|after|like) that(?=\W*$| is\b| was\b))\b",
+    re.IGNORECASE,
 )
 
 
 def opening_penalty(sentences: List[str], first: int) -> float:
     """Rate how hard it is to follow a clip that starts with the given sentence."""
-    text = sentences[first]
+    text = re.sub(r"^and,? ", "", sentences[first], flags=re.IGNORECASE)  # clips leave it out
     one_word_reply = len(text.split()) == 1
     penalty = STARTS_MID_THOUGHT * bool(MID_THOUGHT.match(text) or one_word_reply)
+    penalty += STARTS_AFTER_AND * (text != sentences[first])
     penalty += POINTS_BACK * bool(REFERS_BACK.search(text))
     if first > 0:
         before = sentences[first - 1].rstrip("\"'”’)")

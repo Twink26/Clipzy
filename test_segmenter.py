@@ -46,9 +46,15 @@ def test_selection_skips_overlaps():
     assert [c["start_time"] for c in picked] == [10, 30]
 
 
+def test_first_caption_starts_with_a_capital():
+    words = [{"word": w, "start": i, "end": i + 1} for i, w in enumerate([" And", " there's", " more"])]
+    captions = build_captions({"duration": 3, "segments": [{"words": words}]}, 1, 3)
+    assert captions[0]["text"].startswith("There's")
+
+
 def test_captions_cover_every_word_without_overlapping():
     captions = build_captions(make_transcript(), 7, 28)
-    assert " ".join(c["text"] for c in captions).split()[0] == "w14"
+    assert " ".join(c["text"] for c in captions).split()[0] == "W14"
     assert sum(len(c["text"].split()) for c in captions) == 42
     assert captions[0]["start"] >= 7 and captions[-1]["end"] <= 28
     assert all(a["end"] <= b["start"] for a, b in zip(captions, captions[1:]))

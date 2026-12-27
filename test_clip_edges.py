@@ -46,7 +46,7 @@ def test_clip_covers_the_whole_topic():
 
 
 def test_does_not_end_on_a_question_or_start_mid_thought():
-    text = best(["And the cat ran off."] + [CAT] * 5 + ["What did the cat do?"])
+    text = best(["But the cat ran off."] + [CAT] * 5 + ["What did the cat do?"])
     assert text.startswith("My cat") and not text.endswith("?")
 
 
@@ -63,6 +63,15 @@ def test_openings_that_need_earlier_context_are_marked_down():
         ("That was fun.", "Great."),
     ]:
         assert opening_penalty([before, opening], 1) > 0, opening
+
+
+def test_opening_and_is_left_out():
+    data = transcript([CAR, "And, there's this cat.", CAT, CAT, CAT])
+    starts = {c["text"].split()[0] for c in build_candidates(data, 10, 20, every_edge=True)}
+    assert "there's" in starts and "And," not in starts
+    alone, dependent = "And there's this cat.", "And the reason for that is simple."
+    assert opening_penalty([CAR, alone], 1) < opening_penalty([CAR, dependent], 1)
+    assert opening_penalty([CAR, alone], 1) < opening_penalty([CAR, "And so it left."], 1)
 
 
 def test_topic_change_is_found():
