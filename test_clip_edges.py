@@ -3,7 +3,7 @@ Tests for choosing where clips start and end. Run with: python test_clip_edges.p
 """
 import numpy as np
 
-from src.clip_edges import rank_by_edges, split_sentences, topic_changes
+from src.clip_edges import opening_penalty, rank_by_edges, split_sentences, topic_changes
 from src.segmenter import build_candidates, get_words, select_top_segments
 
 
@@ -48,6 +48,21 @@ def test_clip_covers_the_whole_topic():
 def test_does_not_end_on_a_question_or_start_mid_thought():
     text = best(["And the cat ran off."] + [CAT] * 5 + ["What did the cat do?"])
     assert text.startswith("My cat") and not text.endswith("?")
+
+
+def test_openings_that_need_earlier_context_are_marked_down():
+    fine = opening_penalty(["That was fun.", "There's this mountain of garbage in your mind."], 1)
+    assert fine == 0
+    assert opening_penalty(["You mentioned anxiety before."], 0) == 0
+    for before, opening in [
+        ("Why am I anxious?", "The reason is simple."),
+        ("Life is short.", "How should people deal with its briefness?"),
+        ("He was acting", "like a jackass."),
+        ("That was fun.", "Um, the car broke down."),
+        ("That was fun.", "I don't know why."),
+        ("That was fun.", "Great."),
+    ]:
+        assert opening_penalty([before, opening], 1) > 0, opening
 
 
 def test_topic_change_is_found():
