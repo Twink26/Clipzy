@@ -5,7 +5,7 @@ import json
 import subprocess
 
 import numpy as np
-import whisper
+from faster_whisper import WhisperModel
 from typing import List, Dict, Optional
 import logging
 from pathlib import Path
@@ -15,11 +15,13 @@ from src.ffmpeg import find_ffmpeg
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+SAMPLE_RATE = 16000  # what Whisper expects
+
 
 class Transcriber:
     """Transcribes audio/video to text with timestamps"""
     
-    def __init__(self, model_name: str = "base"):
+    def __init__(self, model_name: str = "small"):
         """
         Initialize Whisper model
         
@@ -30,18 +32,17 @@ class Transcriber:
         logger.info(f"Using FFmpeg: {self.ffmpeg_path}")
 
         logger.info(f"Loading Whisper model: {model_name}")
-        self.model = whisper.load_model(model_name)
+        # int8 makes it practical without a graphics card
+        self.model = WhisperModel(model_name, device="cpu", compute_type="int8")
         logger.info("Model loaded successfully")
     
     def load_audio(self, audio_path: str) -> np.ndarray:
         """Decode a media file to the 16 kHz mono float32 samples Whisper expects."""
-        # whisper.load_audio only finds an executable named "ffmpeg" on PATH,
-        # which the bundled binary is not.
         result = subprocess.run(
             [
                 self.ffmpeg_path, "-nostdin", "-i", str(audio_path),
                 "-f", "s16le", "-ac", "1", "-acodec", "pcm_s16le",
-                "-ar", str(whisper.audio.SAMPLE_RATE), "-",
+                "-ar", str(SAMPLE_RATE), "-",
             ],
             capture_output=True,
         )
@@ -64,7 +65,7 @@ class Transcriber:
         try:
             logger.info(f"Transcribing: {audio_path}")
             audio = self.load_audio(audio_path)
-            result = self.model.transcribe(
+            found, info = self.model.transcribe(
                 audio,
                 language=language,
                 word_timestamps=True,
@@ -73,23 +74,25 @@ class Transcriber:
                 condition_on_previous_text=False
             )
             
-            # Process segments with timestamps
+            # The transcribing happens during this loop
             segments = []
-            for segment in result['segments']:
+            for segment in found:
                 segments.append({
-                    'id': segment['id'],
-                    'start': segment['start'],
-                    'end': segment['end'],
-                    'text': segment['text'].strip(),
-                    'words': segment.get('words', [])
+                    'id': segment.id,
+                    'start': float(segment.start),
+                    'end': float(segment.end),
+                    'text': segment.text.strip(),
+                    'words': [
+                        {'word': w.word, 'start': float(w.start), 'end': float(w.end)}
+                        for w in segment.words or []
+                    ]
                 })
             
             transcription = {
-                'text': result['text'],
-                'language': result['language'],
+                'text': ' '.join(s['text'] for s in segments),
+                'language': info.language,
                 'segments': segments,
-                # Whisper's result has no duration, so measure the audio itself
-                'duration': len(audio) / whisper.audio.SAMPLE_RATE
+                'duration': len(audio) / SAMPLE_RATE
             }
             
             logger.info(f"Transcription complete. Found {len(segments)} segments")

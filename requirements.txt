@@ -11,7 +11,7 @@ opencv-python>=4.8.1.78
 Pillow>=10.1.0
 
 # Audio/Speech Processing
-openai-whisper>=20231117
+faster-whisper>=1.2.1
 pydub>=0.25.1
 
 # NLP & ML

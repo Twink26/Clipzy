@@ -29,7 +29,7 @@ TARGET_RESOLUTION = (1080, 1920)  # Full HD vertical
 REEL_FIT = os.getenv("REEL_FIT", "blur").lower()
 
 # Transcription settings
-WHISPER_MODEL = os.getenv("WHISPER_MODEL", "base")  # tiny, base, small, medium, large
+WHISPER_MODEL = os.getenv("WHISPER_MODEL", "small")  # tiny, base, small, medium, large
 LANGUAGE = os.getenv("LANGUAGE", "en")
 
 # NLP settings
